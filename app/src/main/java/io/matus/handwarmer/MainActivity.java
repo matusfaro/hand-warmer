@@ -14,31 +14,31 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.InputType;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import java.net.URI;
-import java.net.URL;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
@@ -48,7 +48,6 @@ public final class MainActivity extends Activity {
     private static final int TEXT = 0xffffefe5;
     private static final int MUTED = 0xffcfb4a5;
     private static final int ACCENT = 0xffffaa73;
-    private static final int DARK_ACCENT = 0xff351b0c;
     private static final int UNKNOWN_TEMPERATURE = Integer.MIN_VALUE;
     private static final int SAMPLE_MS = 400;
     private static final int CPU_CORES = Runtime.getRuntime().availableProcessors();
@@ -65,13 +64,20 @@ public final class MainActivity extends Activity {
         }
     };
 
-    private ConnectivityManager connectivity;
-    private WarmingSession.Mode mode = WarmingSession.Mode.CPU;
+    private final EnumSet<WarmingSession.Mode> modes = EnumSet.of(WarmingSession.Mode.CPU);
+    private final ExecutorService sensorReader = Executors.newSingleThreadExecutor();
+    private final Runnable pollSensors = this::pollSensors;
+    private Map<String, ThermalSensors.Reading> sensors = Map.of();
+    private String preferredSensor;
+    private boolean pollingSensors;
+    private int sensorGeneration;
+    private boolean locked;
+    private float holdX;
+    private float holdY;
     private WarmingSession session;
     private int batteryTenths = UNKNOWN_TEMPERATURE;
     private boolean stopping;
     private String lastResult = "Ready";
-    private String endpoint = "";
 
     private WarmingSession sampledSession;
     private long sampledAt;
@@ -85,17 +91,21 @@ public final class MainActivity extends Activity {
     private ActivityGraph networkGraph;
     private TextView temperature;
     private TextView status;
-    private TextView detail;
-    private Button networkSettings;
-    private Button action;
+    private TextView sensorLabel;
+    private HoldButton action;
 
     @Override
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
-        connectivity = getSystemService(ConnectivityManager.class);
-        endpoint = getPreferences(MODE_PRIVATE).getString("download_url", "");
+        preferredSensor = getPreferences(MODE_PRIVATE).getString("temperature_sensor", "");
         if (savedState != null) {
-            mode = WarmingSession.Mode.valueOf(savedState.getString("selected_mode", "CPU"));
+            var savedModes = savedState.getStringArrayList("selected_modes");
+            if (savedModes != null) {
+                modes.clear();
+                for (String name : savedModes) {
+                    modes.add(WarmingSession.Mode.valueOf(name));
+                }
+            }
         }
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -120,11 +130,16 @@ public final class MainActivity extends Activity {
         sampledAt = SystemClock.elapsedRealtime();
         sampledCpu = android.os.Process.getElapsedCpuTime();
         main.postDelayed(sample, SAMPLE_MS);
+        pollingSensors = checkSelfPermission("android.permission.DUMP")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (pollingSensors) {
+            pollSensors();
+        }
     }
 
     @Override
     protected void onPause() {
-        release();
+        endWarming("Stopped");
         super.onPause();
     }
 
@@ -132,20 +147,33 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         unregisterReceiver(batteryReceiver);
         main.removeCallbacks(sample);
+        pollingSensors = false;
+        sensorGeneration++;
+        main.removeCallbacks(pollSensors);
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        sensorReader.shutdownNow();
+        super.onDestroy();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
-            release();
+            endWarming("Stopped");
         }
     }
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
-        outState.putString("selected_mode", mode.name());
+        var selected = new ArrayList<String>();
+        for (WarmingSession.Mode mode : modes) {
+            selected.add(mode.name());
+        }
+        outState.putStringArrayList("selected_modes", selected);
         super.onSaveInstanceState(outState);
     }
 
@@ -164,7 +192,7 @@ public final class MainActivity extends Activity {
         setContentView(root);
 
         ScrollView scroll = new ScrollView(this);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout content = column();
         content.setPadding(dp(18), dp(16), dp(18), dp(16));
         scroll.addView(content);
@@ -172,32 +200,18 @@ public final class MainActivity extends Activity {
         TextView title = text("Hand Warmer", 32, TEXT, true);
         title.setAccessibilityHeading(true);
         content.addView(title);
-        temperature = text("", 14, MUTED, false);
-        content.addView(temperature);
-        addSpace(content, 12);
-
-        action = new HoldButton(this);
-        action.setText(R.string.hold_to_warm);
-        action.setAllCaps(false);
-        action.setTextSize(34);
-        action.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        action.setGravity(Gravity.CENTER);
-        action.setStateListAnimator(null);
-        action.setOnTouchListener(this::handleHold);
-        action.setOnKeyListener(this::handleHoldKey);
-        LinearLayout.LayoutParams buttonLayout = new LinearLayout.LayoutParams(-2, -2);
-        buttonLayout.gravity = Gravity.CENTER_HORIZONTAL;
-        content.addView(action, buttonLayout);
         addSpace(content, 8);
-
-        status = text("", 15, TEXT, true);
-        status.setGravity(Gravity.CENTER);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        content.addView(status);
-        detail = text("", 12, MUTED, false);
-        detail.setGravity(Gravity.CENTER);
-        content.addView(detail);
-        addSpace(content, 14);
+        LinearLayout thermometer = column();
+        thermometer.setPadding(dp(14), dp(8), dp(14), dp(8));
+        thermometer.setBackground(clickable(PANEL, BORDER, 16));
+        thermometer.setFocusable(true);
+        thermometer.setOnClickListener(view -> showSensors());
+        content.addView(thermometer);
+        sensorLabel = text("", 13, MUTED, true);
+        thermometer.addView(sensorLabel);
+        temperature = text("", 38, TEXT, true);
+        thermometer.addView(temperature);
+        addSpace(content, 12);
 
         LinearLayout modes = new LinearLayout(this);
         content.addView(modes, new LinearLayout.LayoutParams(-1, -2));
@@ -207,12 +221,6 @@ public final class MainActivity extends Activity {
             }
             addMode(modes, option);
         }
-
-        networkSettings = button("Network settings", 14);
-        networkSettings.setTextColor(ACCENT);
-        networkSettings.setBackground(clickable(BACKGROUND, 0, 12));
-        networkSettings.setOnClickListener(view -> showNetworkSettings());
-        content.addView(networkSettings, new LinearLayout.LayoutParams(-1, -2));
 
         addSpace(content, 14);
         TextView activityHeading = text("App activity", 17, TEXT, true);
@@ -224,6 +232,32 @@ public final class MainActivity extends Activity {
         cpuGraph = addGraph(graphs, "CPU", true, ACCENT);
         memoryGraph = addGraph(graphs, "RAM copy", false, 0xfff2cf8c);
         networkGraph = addGraph(graphs, "Network", false, 0xffe39586);
+
+        LinearLayout bottom = column();
+        bottom.setPadding(dp(18), dp(4), dp(18), dp(14));
+        root.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
+        status = text("", 14, MUTED, true);
+        status.setGravity(Gravity.CENTER);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        bottom.addView(status);
+        addSpace(bottom, 6);
+
+        action = new HoldButton(this);
+        action.setAllCaps(false);
+        action.setTextSize(28);
+        action.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        action.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        action.setStateListAnimator(null);
+        action.setOnTouchListener(this::handleHold);
+        action.setOnKeyListener(this::handleHoldKey);
+        action.setOnClickListener(view -> {
+            if (locked) {
+                endWarming("Stopped");
+            }
+        });
+        LinearLayout.LayoutParams buttonLayout = new LinearLayout.LayoutParams(-2, -2);
+        buttonLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        bottom.addView(action, buttonLayout);
     }
 
     private void addMode(LinearLayout row, WarmingSession.Mode option) {
@@ -241,8 +275,10 @@ public final class MainActivity extends Activity {
         card.addView(description);
         card.setContentDescription(option.label + ", " + option.description);
         card.setOnClickListener(view -> {
-            mode = option;
-            lastResult = "Ready";
+            if (!modes.remove(option)) {
+                modes.add(option);
+            }
+            lastResult = modes.isEmpty() ? "Select a mode" : "Ready";
             render();
         });
         modeButtons.put(option, label);
@@ -269,26 +305,43 @@ public final class MainActivity extends Activity {
     private boolean handleHold(View view, MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN -> {
-                if (insideButton(event.getX(), event.getY())) {
-                    heldPointer = event.getPointerId(0);
-                    view.getParent().requestDisallowInterceptTouchEvent(true);
-                    start();
+                holdX = event.getX();
+                holdY = event.getY();
+                if (insideButton(holdX, holdY)) {
+                    if (locked) {
+                        view.performClick();
+                    } else if (session == null) {
+                        heldPointer = event.getPointerId(0);
+                        start();
+                    }
                 }
             }
             case MotionEvent.ACTION_MOVE -> {
                 int index = event.findPointerIndex(heldPointer);
-                if (index >= 0 && !insideButton(event.getX(index), event.getY(index))) {
-                    release();
+                if (index >= 0 && session != null && !stopping && !locked) {
+                    float x = event.getX(index);
+                    float y = event.getY(index);
+                    float horizontal = Math.abs(x - holdX);
+                    float vertical = Math.abs(y - holdY);
+                    if (horizontal >= Math.min(dp(60), action.getWidth() * 0.2f)
+                            && horizontal >= vertical * 1.5f) {
+                        locked = true;
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        render();
+                    } else if (!insideButton(x, y) && vertical > horizontal) {
+                        endWarming("Released");
+                    }
                 }
             }
             case MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(event.getActionIndex()) == heldPointer) {
-                    release();
+                    releaseTouch();
                 }
             }
-            case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            case MotionEvent.ACTION_UP -> releaseTouch();
+            case MotionEvent.ACTION_CANCEL -> {
                 if (heldPointer != MotionEvent.INVALID_POINTER_ID) {
-                    release();
+                    endWarming("Stopped");
                 }
             }
         }
@@ -306,84 +359,39 @@ public final class MainActivity extends Activity {
             return false;
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-            start();
-        } else if (event.getAction() == KeyEvent.ACTION_UP) {
-            release();
+            if (locked) {
+                endWarming("Stopped");
+            } else {
+                start();
+            }
+        } else if (event.getAction() == KeyEvent.ACTION_UP && !locked
+                && heldPointer == MotionEvent.INVALID_POINTER_ID) {
+            endWarming("Released");
         }
         return true;
     }
 
-    private void release() {
-        heldPointer = MotionEvent.INVALID_POINTER_ID;
-        stop("Released");
-    }
-
-    private void showNetworkSettings() {
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setHint("https://your-server/file");
-        input.setText(endpoint);
-        LinearLayout fields = column();
-        fields.setPadding(dp(24), 0, dp(24), dp(8));
-        fields.addView(input);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("Network settings")
-                .setMessage("Leave blank for on-device loopback. Enter a file URL from a server you control to download over Wi-Fi while you hold the button.")
-                .setView(fields)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", null)
-                .create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setOnClickListener(view -> {
-                    String value = input.getText().toString().trim();
-                    if (!value.isEmpty() && parseUrl(value) == null) {
-                        input.setError("Enter a valid HTTP or HTTPS file URL");
-                        return;
-                    }
-                    endpoint = value;
-                    getPreferences(MODE_PRIVATE).edit().putString("download_url", value).apply();
-                    mode = WarmingSession.Mode.NETWORK;
-                    lastResult = "Ready";
-                    dialog.dismiss();
-                    render();
-                }));
-        dialog.show();
-    }
-
-    private static URL parseUrl(String value) {
-        try {
-            URI uri = new URI(value);
-            String scheme = uri.getScheme();
-            if (uri.getHost() == null || uri.getUserInfo() != null
-                    || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
-                return null;
+    private void releaseTouch() {
+        if (heldPointer != MotionEvent.INVALID_POINTER_ID) {
+            heldPointer = MotionEvent.INVALID_POINTER_ID;
+            if (!locked) {
+                stop("Released");
             }
-            return uri.toURL();
-        } catch (java.net.URISyntaxException | java.net.MalformedURLException ex) {
-            return null;
         }
+    }
+
+    private void endWarming(String reason) {
+        heldPointer = MotionEvent.INVALID_POINTER_ID;
+        locked = false;
+        stop(reason);
     }
 
     private void start() {
-        if (session != null) {
+        if (session != null || modes.isEmpty()) {
             return;
         }
 
-        URL url = null;
-        Network wifi = null;
-        if (mode == WarmingSession.Mode.NETWORK && !endpoint.isEmpty()) {
-            url = parseUrl(endpoint);
-            wifi = connectivity.getActiveNetwork();
-            NetworkCapabilities caps = wifi == null ? null : connectivity.getNetworkCapabilities(wifi);
-            if (url == null || caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                lastResult = url == null ? "Check the network file URL" : "Connect to Wi-Fi to download";
-                render();
-                return;
-            }
-        }
-
-        session = new WarmingSession(mode, wifi, url, (run, result) ->
+        session = new WarmingSession(modes, (run, result) ->
                 main.post(() -> finishSession(run, result)));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         session.start();
@@ -405,11 +413,13 @@ public final class MainActivity extends Activity {
             return;
         }
         lastResult = result;
-        if (run.mode == WarmingSession.Mode.NETWORK && run.transferredBytes() > 0) {
+        if (run.transferredBytes() > 0) {
             lastResult += " · " + transferLabel(run);
         }
         session = null;
         stopping = false;
+        locked = false;
+        heldPointer = MotionEvent.INVALID_POINTER_ID;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         render();
     }
@@ -439,37 +449,101 @@ public final class MainActivity extends Activity {
         return bytes * (1000f / 1048576) / elapsedMs;
     }
 
+    private void pollSensors() {
+        int generation = sensorGeneration;
+        sensorReader.execute(() -> {
+            Map<String, ThermalSensors.Reading> readings = ThermalSensors.read();
+            main.post(() -> {
+                if (pollingSensors && generation == sensorGeneration) {
+                    sensors = readings;
+                    updateTemperature();
+                    main.postDelayed(pollSensors, 2_000);
+                }
+            });
+        });
+    }
+
+    private ThermalSensors.Reading currentReading() {
+        var preferred = sensors.get(preferredSensor);
+        if (preferred != null) {
+            return preferred;
+        }
+        if (!ThermalSensors.BATTERY.equals(preferredSensor)) {
+            var processor = sensors.get("AP");
+            if (processor != null) {
+                return processor;
+            }
+            for (var reading : sensors.values()) {
+                if (reading.type() == 0) {
+                    return reading;
+                }
+            }
+        }
+        return new ThermalSensors.Reading(ThermalSensors.BATTERY, 2,
+                batteryTenths == UNKNOWN_TEMPERATURE ? Float.NaN : batteryTenths / 10f);
+    }
+
+    private void showSensors() {
+        var available = new LinkedHashMap<>(sensors);
+        available.put(ThermalSensors.BATTERY, new ThermalSensors.Reading(ThermalSensors.BATTERY, 2,
+                batteryTenths == UNKNOWN_TEMPERATURE ? Float.NaN : batteryTenths / 10f));
+        var readings = new ArrayList<>(available.values());
+        var labels = new String[readings.size()];
+        int selected = -1;
+        String current = currentReading().name();
+        for (int index = 0; index < readings.size(); index++) {
+            var reading = readings.get(index);
+            labels[index] = reading.label() + "  ·  " + formatTemperature(reading.celsius());
+            if (reading.name().equals(current)) {
+                selected = index;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.temperature_sensor)
+                .setSingleChoiceItems(labels, selected, (dialog, index) -> {
+                    preferredSensor = readings.get(index).name();
+                    getPreferences(MODE_PRIVATE).edit()
+                            .putString("temperature_sensor", preferredSensor).apply();
+                    updateTemperature();
+                    dialog.dismiss();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private String formatTemperature(float celsius) {
+        return Float.isFinite(celsius) ? getString(R.string.temperature_value, celsius) : "—";
+    }
+
     private void updateTemperature() {
-        temperature.setText(batteryTenths == UNKNOWN_TEMPERATURE
-                ? getString(R.string.battery_unknown)
-                : getString(R.string.battery_temperature, batteryTenths / 10.0));
+        var reading = currentReading();
+        sensorLabel.setText(getString(R.string.sensor_label, reading.label()));
+        temperature.setText(formatTemperature(reading.celsius()));
+        action.setReading(reading);
     }
 
     private void render() {
         updateTemperature();
         boolean warming = session != null && !stopping;
-        status.setText(warming ? getString(R.string.warming_status, mode.label) : lastResult);
-        detail.setVisibility(mode == WarmingSession.Mode.NETWORK ? View.VISIBLE : View.GONE);
-        if (mode == WarmingSession.Mode.NETWORK) {
-            detail.setText(endpoint.isEmpty() ? R.string.loopback_route : R.string.wifi_route);
-        }
+        status.setText(warming ? getString(locked ? R.string.locked_status : R.string.hold_status) : lastResult);
 
         for (var entry : modeButtons.entrySet()) {
             TextView label = entry.getValue();
             View card = (View) label.getParent();
-            boolean selected = mode == entry.getKey();
+            boolean selected = modes.contains(entry.getKey());
             card.setSelected(selected);
             card.setEnabled(session == null);
             card.setBackground(clickable(selected ? 0xff44291e : PANEL, selected ? ACCENT : BORDER, 14));
             label.setTextColor(selected ? ACCENT : TEXT);
         }
-        networkSettings.setVisibility(mode == WarmingSession.Mode.NETWORK ? View.VISIBLE : View.GONE);
-        networkSettings.setEnabled(session == null);
-        action.setText(warming ? R.string.release_to_stop : R.string.hold_to_warm);
-        action.setTextColor(DARK_ACCENT);
+        action.setText(warming ? (locked ? R.string.tap_to_stop : R.string.slide_to_lock)
+                : R.string.hold_to_warm);
+        action.setTextColor(TEXT);
+        action.setFire(warming, warming && !locked);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(warming ? 0xfff38b54 : ACCENT);
+        circle.setColor(warming ? 0xff4a271b : 0xff2c1c16);
+        circle.setStroke(dp(locked ? 3 : 2), locked ? 0xffffcc8b : ACCENT);
         action.setBackground(circle);
     }
 
@@ -491,16 +565,6 @@ public final class MainActivity extends Activity {
         if (bold) {
             view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
-        return view;
-    }
-
-    private Button button(String label, int size) {
-        Button view = new Button(this);
-        view.setAllCaps(false);
-        view.setText(label);
-        view.setTextSize(size);
-        view.setMinHeight(dp(48));
-        view.setStateListAnimator(null);
         return view;
     }
 
@@ -527,8 +591,43 @@ public final class MainActivity extends Activity {
     }
 
     private final class HoldButton extends Button {
+        private final Fireplace fireplace = new Fireplace();
+        private ThermalSensors.Reading reading;
+        private boolean lit;
+        private boolean igniter;
+        private long litAt;
+
         HoldButton(Context context) {
             super(context);
+        }
+
+        void setReading(ThermalSensors.Reading reading) {
+            this.reading = reading;
+            invalidate();
+        }
+
+        void setFire(boolean lit, boolean igniter) {
+            if (lit && !this.lit) {
+                litAt = SystemClock.elapsedRealtime();
+            }
+            this.lit = lit;
+            this.igniter = igniter;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float scale = getWidth() / 260f;
+            long elapsed = SystemClock.elapsedRealtime() - litAt;
+            canvas.save();
+            canvas.translate((getWidth() - 172 * scale) / 2, 37 * scale);
+            canvas.scale(scale, scale);
+            fireplace.draw(canvas, reading, lit, igniter, elapsed);
+            canvas.restore();
+            super.onDraw(canvas);
+            if (lit) {
+                postInvalidateDelayed(40);
+            }
         }
 
         @Override
@@ -537,6 +636,10 @@ public final class MainActivity extends Activity {
             int windowHeight = dp(getResources().getConfiguration().screenHeightDp);
             int diameter = Math.min(availableWidth, Math.round(windowHeight * 0.46f));
             int exact = MeasureSpec.makeMeasureSpec(diameter, MeasureSpec.EXACTLY);
+            int bottomPadding = Math.round(diameter * 0.15f);
+            if (getPaddingBottom() != bottomPadding) {
+                setPadding(dp(6), 0, dp(6), bottomPadding);
+            }
             super.onMeasure(exact, exact);
         }
     }

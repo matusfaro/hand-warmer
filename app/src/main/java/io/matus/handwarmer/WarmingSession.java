@@ -1,17 +1,12 @@
 package io.matus.handwarmer;
 
-import android.net.Network;
-
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.Proxy;
-import java.net.URL;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -39,10 +34,9 @@ final class WarmingSession {
     }
 
     private interface Work {
-        void run() throws IOException, InterruptedException;
+        void run() throws IOException;
     }
 
-    final Mode mode;
     private final List<Thread> workers = new ArrayList<>();
     private final AtomicInteger remainingWorkers = new AtomicInteger();
     private final AtomicLong transferred = new AtomicLong();
@@ -52,20 +46,16 @@ final class WarmingSession {
     private volatile long arithmeticResult;
     private volatile int memoryResult;
 
-    WarmingSession(Mode mode, Network wifi, URL downloadUrl, Finished finished) {
-        this.mode = mode;
+    WarmingSession(EnumSet<Mode> modes, Finished finished) {
         this.finished = finished;
-
-        switch (mode) {
-            case CPU -> addCpuWorkers();
-            case MEMORY -> addWorker("memory", this::exerciseMemory);
-            case NETWORK -> {
-                if (downloadUrl == null) {
-                    addWorker("loopback", this::exerciseLoopback);
-                } else {
-                    addWorker("download", () -> download(wifi, downloadUrl));
-                }
-            }
+        if (modes.contains(Mode.CPU)) {
+            addCpuWorkers();
+        }
+        if (modes.contains(Mode.MEMORY)) {
+            addWorker("memory", this::exerciseMemory);
+        }
+        if (modes.contains(Mode.NETWORK)) {
+            addWorker("loopback", this::exerciseLoopback);
         }
     }
 
@@ -87,8 +77,6 @@ final class WarmingSession {
                 if (running()) {
                     stop("Network transfer failed");
                 }
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
             } catch (OutOfMemoryError ex) {
                 stop("Stopped because memory is limited");
             } finally {
@@ -168,42 +156,4 @@ final class WarmingSession {
         }
     }
 
-    private void download(Network wifi, URL url) throws IOException, InterruptedException {
-        byte[] buffer = new byte[64 * 1024];
-        while (running()) {
-            HttpURLConnection connection = (HttpURLConnection) wifi.openConnection(url, Proxy.NO_PROXY);
-            try {
-                connection.setConnectTimeout(2_000);
-                connection.setReadTimeout(1_000);
-                connection.setInstanceFollowRedirects(false);
-                connection.setUseCaches(false);
-                connection.setRequestProperty("Accept-Encoding", "identity");
-
-                int status = connection.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    stop("Download returned HTTP " + status);
-                    return;
-                }
-                try (InputStream input = connection.getInputStream()) {
-                    boolean receivedData = false;
-                    while (running()) {
-                        int count = input.read(buffer);
-                        if (count == -1) {
-                            if (!receivedData) {
-                                stop("The download was empty");
-                            }
-                            break;
-                        }
-                        receivedData = true;
-                        transferred.addAndGet(count);
-                    }
-                }
-            } finally {
-                connection.disconnect();
-            }
-            if (running()) {
-                Thread.sleep(250);
-            }
-        }
-    }
 }

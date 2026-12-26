@@ -1,18 +1,18 @@
 # Hand Warmer
 
-Hold the circular button to run the selected Android workload. Releasing the
-button, sliding off it, or leaving the app stops the workload. There is no timed
-session. Android's own thermal management controls the hardware.
+Select one or more workloads and hold the circular button to warm. Slide a
+finger to either side while holding to lock warming on. Tap the circle again to
+stop. Leaving the app stops both held and locked warming. Android manages the
+hardware temperature.
 
-- **CPU** runs a foreground worker per core Android reports.
+- **CPU** starts a foreground worker for each core Android reports.
 - **Memory** repeatedly copies and updates a 16 MiB working set.
-- **Network** transfers packets over loopback by default. In **Network settings**,
-  enter an HTTP or HTTPS file URL on a server you control to download over
-  Wi-Fi instead. The app discards the downloaded bytes and repeats the download
-  while held.
+- **Network** transfers packets over on-device loopback.
 
-The live graphs show the app process's share of total CPU capacity, its RAM
-copy rate, and its network receive rate. The battery reading comes from Android.
+The graphs show the app process's share of total CPU capacity, its RAM copy
+rate, and its network receive rate. Tap the temperature display to choose a
+sensor. The fire uses the displayed sensor, which defaults to the processor
+when its reading is available.
 
 ## Build and install
 
@@ -22,4 +22,12 @@ Use Android SDK 36 and JDK 17 or later. The app supports Android 10 and newer.
 ./gradlew assembleDebug
 adb devices -l
 adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The debug build can read additional sensors from Android's thermal diagnostics
+after an explicit development permission grant. It uses the standard battery
+reading whenever thermal diagnostics are unavailable.
+
+```sh
+adb -s DEVICE_SERIAL shell pm grant io.matus.handwarmer android.permission.DUMP
 ```
