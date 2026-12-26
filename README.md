@@ -1,6 +1,7 @@
 # Hand Warmer
 
-Select one or more workloads and hold the circular button to warm. Slide a
+All three workloads start selected. Tap any mode to toggle it, then hold the
+circular button to warm. Slide a
 finger to either side while holding to lock warming on. Tap the circle again to
 stop. Leaving the app stops both held and locked warming. Android manages the
 hardware temperature.
@@ -12,7 +13,9 @@ hardware temperature.
 The graphs show the app process's share of total CPU capacity, its RAM copy
 rate, and its network receive rate. Tap the temperature display to choose a
 sensor. The fire uses the displayed sensor, which defaults to the processor
-when its reading is available.
+when its reading is available. Thermal diagnostics refresh four times per
+second while the app is visible, including when idle. The sensor determines
+how often the underlying measurement changes.
 
 ## Build and install
 

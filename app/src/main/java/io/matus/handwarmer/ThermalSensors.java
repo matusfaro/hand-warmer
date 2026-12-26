@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 
 final class ThermalSensors {
     static final String BATTERY = "BAT";
+    static final String PROCESSOR = "AP";
     private static final Pattern READING = Pattern.compile(
             "Temperature\\{mValue=([-+0-9.eE]+), mType=(\\d+), mName=([^,}]+),");
 

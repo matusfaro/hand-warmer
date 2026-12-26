@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
     private static final int ACCENT = 0xffffaa73;
     private static final int UNKNOWN_TEMPERATURE = Integer.MIN_VALUE;
     private static final int SAMPLE_MS = 400;
+    private static final int TEMPERATURE_SAMPLE_MS = 250;
     private static final int CPU_CORES = Runtime.getRuntime().availableProcessors();
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -64,12 +65,14 @@ public final class MainActivity extends Activity {
         }
     };
 
-    private final EnumSet<WarmingSession.Mode> modes = EnumSet.of(WarmingSession.Mode.CPU);
+    private final EnumSet<WarmingSession.Mode> modes = EnumSet.allOf(WarmingSession.Mode.class);
     private final ExecutorService sensorReader = Executors.newSingleThreadExecutor();
     private final Runnable pollSensors = this::pollSensors;
     private Map<String, ThermalSensors.Reading> sensors = Map.of();
-    private String preferredSensor;
+    private String preferredSensor = ThermalSensors.PROCESSOR;
     private boolean pollingSensors;
+    private boolean awaitingThermalReading;
+    private ThermalSensors.Reading displayedReading;
     private int sensorGeneration;
     private boolean locked;
     private float holdX;
@@ -97,8 +100,8 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
-        preferredSensor = getPreferences(MODE_PRIVATE).getString("temperature_sensor", "");
         if (savedState != null) {
+            preferredSensor = savedState.getString("temperature_sensor", ThermalSensors.PROCESSOR);
             var savedModes = savedState.getStringArrayList("selected_modes");
             if (savedModes != null) {
                 modes.clear();
@@ -132,6 +135,8 @@ public final class MainActivity extends Activity {
         main.postDelayed(sample, SAMPLE_MS);
         pollingSensors = checkSelfPermission("android.permission.DUMP")
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        awaitingThermalReading = pollingSensors;
+        updateTemperature();
         if (pollingSensors) {
             pollSensors();
         }
@@ -174,6 +179,7 @@ public final class MainActivity extends Activity {
             selected.add(mode.name());
         }
         outState.putStringArrayList("selected_modes", selected);
+        outState.putString("temperature_sensor", preferredSensor);
         super.onSaveInstanceState(outState);
     }
 
@@ -451,13 +457,15 @@ public final class MainActivity extends Activity {
 
     private void pollSensors() {
         int generation = sensorGeneration;
+        long started = SystemClock.uptimeMillis();
         sensorReader.execute(() -> {
             Map<String, ThermalSensors.Reading> readings = ThermalSensors.read();
             main.post(() -> {
                 if (pollingSensors && generation == sensorGeneration) {
                     sensors = readings;
+                    awaitingThermalReading = false;
                     updateTemperature();
-                    main.postDelayed(pollSensors, 2_000);
+                    main.postAtTime(pollSensors, started + TEMPERATURE_SAMPLE_MS);
                 }
             });
         });
@@ -469,7 +477,7 @@ public final class MainActivity extends Activity {
             return preferred;
         }
         if (!ThermalSensors.BATTERY.equals(preferredSensor)) {
-            var processor = sensors.get("AP");
+            var processor = sensors.get(ThermalSensors.PROCESSOR);
             if (processor != null) {
                 return processor;
             }
@@ -478,6 +486,9 @@ public final class MainActivity extends Activity {
                     return reading;
                 }
             }
+        }
+        if (awaitingThermalReading && ThermalSensors.PROCESSOR.equals(preferredSensor)) {
+            return new ThermalSensors.Reading(ThermalSensors.PROCESSOR, 0, Float.NaN);
         }
         return new ThermalSensors.Reading(ThermalSensors.BATTERY, 2,
                 batteryTenths == UNKNOWN_TEMPERATURE ? Float.NaN : batteryTenths / 10f);
@@ -502,8 +513,6 @@ public final class MainActivity extends Activity {
                 .setTitle(R.string.temperature_sensor)
                 .setSingleChoiceItems(labels, selected, (dialog, index) -> {
                     preferredSensor = readings.get(index).name();
-                    getPreferences(MODE_PRIVATE).edit()
-                            .putString("temperature_sensor", preferredSensor).apply();
                     updateTemperature();
                     dialog.dismiss();
                 })
@@ -517,9 +526,14 @@ public final class MainActivity extends Activity {
 
     private void updateTemperature() {
         var reading = currentReading();
-        sensorLabel.setText(getString(R.string.sensor_label, reading.label()));
-        temperature.setText(formatTemperature(reading.celsius()));
-        action.setReading(reading);
+        if (!reading.equals(displayedReading)) {
+            if (displayedReading == null || !reading.name().equals(displayedReading.name())) {
+                sensorLabel.setText(getString(R.string.sensor_label, reading.label()));
+            }
+            displayedReading = reading;
+            temperature.setText(formatTemperature(reading.celsius()));
+            action.setReading(reading);
+        }
     }
 
     private void render() {
