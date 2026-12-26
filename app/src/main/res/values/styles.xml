@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Hand Warmer</string>
+    <string name="hold_to_warm">Hold to warm</string>
+    <string name="release_to_stop">Release to stop</string>
+    <string name="battery_unknown">Battery temperature unavailable</string>
+    <string name="battery_temperature">Battery · %1$.1f °C</string>
+    <string name="warming_status">Warming · %1$s</string>
+    <string name="loopback_route">On-device loopback</string>
+    <string name="wifi_route">Wi-Fi download</string>
+    <string name="cpu_value">%1$d%%</string>
+    <string name="rate_value">%1$.1f MiB/s</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#15110F</item>
+        <item name="android:colorAccent">#FFAA73</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
