@@ -12,10 +12,10 @@ hardware temperature.
 
 The graphs show the app process's share of total CPU capacity, its RAM copy
 rate, and its network receive rate. Tap the temperature display to choose a
-sensor. The fire uses the displayed sensor, which defaults to the processor
-when its reading is available. Thermal diagnostics refresh four times per
-second while the app is visible, including when idle. The sensor determines
-how often the underlying measurement changes.
+sensor. The fire uses the displayed sensor. The default CPU hotspot is the
+hottest readable CPU thermal zone. If direct readings are unavailable, the
+app uses Android's processor diagnostic when available. The app samples
+four times per second while visible, including when idle.
 
 ## Build and install
 
@@ -29,7 +29,7 @@ adb -s DEVICE_SERIAL install -r app/build/outputs/apk/debug/app-debug.apk
 
 The debug build can read additional sensors from Android's thermal diagnostics
 after an explicit development permission grant. It uses the standard battery
-reading whenever thermal diagnostics are unavailable.
+reading if it cannot read a processor temperature.
 
 ```sh
 adb -s DEVICE_SERIAL shell pm grant io.matus.handwarmer android.permission.DUMP

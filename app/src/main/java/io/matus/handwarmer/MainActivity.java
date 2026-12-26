@@ -66,11 +66,13 @@ public final class MainActivity extends Activity {
     };
 
     private final EnumSet<WarmingSession.Mode> modes = EnumSet.allOf(WarmingSession.Mode.class);
+    private final ThermalSensors thermalSensors = new ThermalSensors();
     private final ExecutorService sensorReader = Executors.newSingleThreadExecutor();
     private final Runnable pollSensors = this::pollSensors;
     private Map<String, ThermalSensors.Reading> sensors = Map.of();
-    private String preferredSensor = ThermalSensors.PROCESSOR;
+    private String preferredSensor = ThermalSensors.CPU_HOTSPOT;
     private boolean pollingSensors;
+    private boolean diagnosticsAllowed;
     private boolean awaitingThermalReading;
     private ThermalSensors.Reading displayedReading;
     private int sensorGeneration;
@@ -101,7 +103,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         if (savedState != null) {
-            preferredSensor = savedState.getString("temperature_sensor", ThermalSensors.PROCESSOR);
+            preferredSensor = savedState.getString("temperature_sensor", ThermalSensors.CPU_HOTSPOT);
             var savedModes = savedState.getStringArrayList("selected_modes");
             if (savedModes != null) {
                 modes.clear();
@@ -133,13 +135,12 @@ public final class MainActivity extends Activity {
         sampledAt = SystemClock.elapsedRealtime();
         sampledCpu = android.os.Process.getElapsedCpuTime();
         main.postDelayed(sample, SAMPLE_MS);
-        pollingSensors = checkSelfPermission("android.permission.DUMP")
+        diagnosticsAllowed = checkSelfPermission("android.permission.DUMP")
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
-        awaitingThermalReading = pollingSensors;
+        pollingSensors = true;
+        awaitingThermalReading = true;
         updateTemperature();
-        if (pollingSensors) {
-            pollSensors();
-        }
+        pollSensors();
     }
 
     @Override
@@ -458,8 +459,9 @@ public final class MainActivity extends Activity {
     private void pollSensors() {
         int generation = sensorGeneration;
         long started = SystemClock.uptimeMillis();
+        boolean canReadDiagnostics = diagnosticsAllowed;
         sensorReader.execute(() -> {
-            Map<String, ThermalSensors.Reading> readings = ThermalSensors.read();
+            Map<String, ThermalSensors.Reading> readings = thermalSensors.read(canReadDiagnostics);
             main.post(() -> {
                 if (pollingSensors && generation == sensorGeneration) {
                     sensors = readings;
@@ -477,6 +479,10 @@ public final class MainActivity extends Activity {
             return preferred;
         }
         if (!ThermalSensors.BATTERY.equals(preferredSensor)) {
+            var hotspot = sensors.get(ThermalSensors.CPU_HOTSPOT);
+            if (hotspot != null) {
+                return hotspot;
+            }
             var processor = sensors.get(ThermalSensors.PROCESSOR);
             if (processor != null) {
                 return processor;
@@ -487,15 +493,20 @@ public final class MainActivity extends Activity {
                 }
             }
         }
-        if (awaitingThermalReading && ThermalSensors.PROCESSOR.equals(preferredSensor)) {
-            return new ThermalSensors.Reading(ThermalSensors.PROCESSOR, 0, Float.NaN);
+        if (awaitingThermalReading && ThermalSensors.CPU_HOTSPOT.equals(preferredSensor)) {
+            return new ThermalSensors.Reading(ThermalSensors.CPU_HOTSPOT, 0, Float.NaN);
         }
         return new ThermalSensors.Reading(ThermalSensors.BATTERY, 2,
                 batteryTenths == UNKNOWN_TEMPERATURE ? Float.NaN : batteryTenths / 10f);
     }
 
     private void showSensors() {
-        var available = new LinkedHashMap<>(sensors);
+        var available = new LinkedHashMap<String, ThermalSensors.Reading>();
+        var hotspot = sensors.get(ThermalSensors.CPU_HOTSPOT);
+        if (hotspot != null) {
+            available.put(hotspot.name(), hotspot);
+        }
+        available.putAll(sensors);
         available.put(ThermalSensors.BATTERY, new ThermalSensors.Reading(ThermalSensors.BATTERY, 2,
                 batteryTenths == UNKNOWN_TEMPERATURE ? Float.NaN : batteryTenths / 10f));
         var readings = new ArrayList<>(available.values());
