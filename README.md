@@ -11,8 +11,9 @@ hardware temperature.
 - **Network** transfers packets over on-device loopback.
 
 The graphs show the app process's share of total CPU capacity, its RAM copy
-rate, and its network receive rate. Tap the temperature display to choose a
-sensor. The fire uses the displayed sensor. The default CPU hotspot is the
+rate, and its network receive rate. The phone diagram colors the inside and
+outer edge separately using the CPU hotspot and skin sensors. Tap it to
+choose the sensor that controls the flame. The default CPU hotspot is the
 hottest readable CPU thermal zone. If direct readings are unavailable, the
 app uses Android's processor diagnostic when available. The app samples
 four times per second while visible, including when idle.
@@ -34,3 +35,8 @@ reading if it cannot read a processor temperature.
 ```sh
 adb -s DEVICE_SERIAL shell pm grant io.matus.handwarmer android.permission.DUMP
 ```
+
+## Website and license
+
+See [Hand Warmer](https://matusfaro.github.io/hand-warmer/) for screenshots.
+Copyright © 2026 Matus Faro. The app is available under the [MIT License](LICENSE).

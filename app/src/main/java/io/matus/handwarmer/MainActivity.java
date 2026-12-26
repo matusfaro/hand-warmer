@@ -94,7 +94,10 @@ public final class MainActivity extends Activity {
     private ActivityGraph cpuGraph;
     private ActivityGraph memoryGraph;
     private ActivityGraph networkGraph;
-    private TextView temperature;
+    private PhoneHeatView phoneHeat;
+    private TextView cpuTemperature;
+    private TextView cpuTemperatureLabel;
+    private TextView skinTemperature;
     private TextView status;
     private TextView sensorLabel;
     private HoldButton action;
@@ -214,10 +217,27 @@ public final class MainActivity extends Activity {
         thermometer.setFocusable(true);
         thermometer.setOnClickListener(view -> showSensors());
         content.addView(thermometer);
-        sensorLabel = text("", 13, MUTED, true);
+        LinearLayout diagram = new LinearLayout(this);
+        diagram.setGravity(Gravity.CENTER_VERTICAL);
+        thermometer.addView(diagram);
+        phoneHeat = new PhoneHeatView(this);
+        diagram.addView(phoneHeat, new LinearLayout.LayoutParams(dp(76), dp(108)));
+
+        LinearLayout readings = column();
+        LinearLayout.LayoutParams readingsLayout = new LinearLayout.LayoutParams(0, -2, 1);
+        readingsLayout.setMarginStart(dp(14));
+        diagram.addView(readings, readingsLayout);
+        cpuTemperatureLabel = text("", 12, MUTED, true);
+        readings.addView(cpuTemperatureLabel);
+        cpuTemperature = text("", 25, TEXT, true);
+        readings.addView(cpuTemperature);
+        addSpace(readings, 4);
+        readings.addView(text(getString(R.string.skin_outside), 12, MUTED, true));
+        skinTemperature = text("", 25, TEXT, true);
+        readings.addView(skinTemperature);
+
+        sensorLabel = text("", 12, MUTED, true);
         thermometer.addView(sensorLabel);
-        temperature = text("", 38, TEXT, true);
-        thermometer.addView(temperature);
         addSpace(content, 12);
 
         LinearLayout modes = new LinearLayout(this);
@@ -536,14 +556,43 @@ public final class MainActivity extends Activity {
     }
 
     private void updateTemperature() {
-        var reading = currentReading();
-        if (!reading.equals(displayedReading)) {
-            if (displayedReading == null || !reading.name().equals(displayedReading.name())) {
-                sensorLabel.setText(getString(R.string.sensor_label, reading.label()));
+        var hotspot = sensors.get(ThermalSensors.CPU_HOTSPOT);
+        var processor = hotspot == null ? sensors.get(ThermalSensors.PROCESSOR) : hotspot;
+        var skin = sensors.get("SKIN");
+        if (skin == null) {
+            for (var sensor : sensors.values()) {
+                if (sensor.type() == 3) {
+                    skin = sensor;
+                    break;
+                }
             }
+        }
+        float cpu = processor == null ? Float.NaN : processor.celsius();
+        float surface = skin == null ? Float.NaN : skin.celsius();
+        phoneHeat.setTemperatures(cpu, surface);
+        setTextIfChanged(cpuTemperatureLabel, getString(hotspot == null && processor != null
+                ? R.string.processor_inside : R.string.hotspot_inside));
+        setTextIfChanged(cpuTemperature, formatTemperature(cpu));
+        cpuTemperature.setTextColor(PhoneHeatView.cpuColor(cpu));
+        setTextIfChanged(skinTemperature, formatTemperature(surface));
+        skinTemperature.setTextColor(PhoneHeatView.skinColor(surface));
+
+        var reading = currentReading();
+        boolean alreadyShown = (processor != null && reading.name().equals(processor.name()))
+                || (skin != null && reading.name().equals(skin.name()));
+        setTextIfChanged(sensorLabel, alreadyShown
+                ? getString(R.string.flame_sensor_label, reading.label())
+                : getString(R.string.flame_sensor_with_value, reading.label(),
+                        formatTemperature(reading.celsius())));
+        if (!reading.equals(displayedReading)) {
             displayedReading = reading;
-            temperature.setText(formatTemperature(reading.celsius()));
             action.setReading(reading);
+        }
+    }
+
+    private static void setTextIfChanged(TextView view, String value) {
+        if (!value.contentEquals(view.getText())) {
+            view.setText(value);
         }
     }
 
@@ -564,7 +613,7 @@ public final class MainActivity extends Activity {
         action.setText(warming ? (locked ? R.string.tap_to_stop : R.string.slide_to_lock)
                 : R.string.hold_to_warm);
         action.setTextColor(TEXT);
-        action.setFire(warming, warming && !locked);
+        action.setFire(warming);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(warming ? 0xff4a271b : 0xff2c1c16);
@@ -619,7 +668,6 @@ public final class MainActivity extends Activity {
         private final Fireplace fireplace = new Fireplace();
         private ThermalSensors.Reading reading;
         private boolean lit;
-        private boolean igniter;
         private long litAt;
 
         HoldButton(Context context) {
@@ -631,12 +679,11 @@ public final class MainActivity extends Activity {
             invalidate();
         }
 
-        void setFire(boolean lit, boolean igniter) {
+        void setFire(boolean lit) {
             if (lit && !this.lit) {
                 litAt = SystemClock.elapsedRealtime();
             }
             this.lit = lit;
-            this.igniter = igniter;
             invalidate();
         }
 
@@ -647,7 +694,7 @@ public final class MainActivity extends Activity {
             canvas.save();
             canvas.translate((getWidth() - 172 * scale) / 2, 37 * scale);
             canvas.scale(scale, scale);
-            fireplace.draw(canvas, reading, lit, igniter, elapsed);
+            fireplace.draw(canvas, reading, lit, elapsed);
             canvas.restore();
             super.onDraw(canvas);
             if (lit) {

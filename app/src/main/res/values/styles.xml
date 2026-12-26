@@ -7,7 +7,11 @@
     <string name="locked_status">Warming locked</string>
     <string name="temperature_sensor">Temperature sensor</string>
     <string name="temperature_value">%1$.1f °C</string>
-    <string name="sensor_label">%1$s temperature   ▾</string>
+    <string name="hotspot_inside">CPU hotspot · inside</string>
+    <string name="processor_inside">CPU (AP) · inside</string>
+    <string name="skin_outside">Skin · outside</string>
+    <string name="flame_sensor_label">Flame sensor · %1$s   ▾</string>
+    <string name="flame_sensor_with_value">Flame sensor · %1$s · %2$s   ▾</string>
     <string name="cpu_value">%1$d%%</string>
     <string name="rate_value">%1$.1f MiB/s</string>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">

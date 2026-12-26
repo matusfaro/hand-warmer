@@ -8,8 +8,7 @@ final class Fireplace {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
 
-    void draw(Canvas canvas, ThermalSensors.Reading reading, boolean lit,
-              boolean igniter, long elapsedMs) {
+    void draw(Canvas canvas, ThermalSensors.Reading reading, boolean lit, long elapsedMs) {
         paint.setColor(0xff8c5038);
         canvas.drawRoundRect(31, 7, 141, 105, 28, 28, paint);
         paint.setColor(0xff221513);
@@ -33,9 +32,7 @@ final class Fireplace {
             flame(canvas, 86, 93, 27, height, phase, 0xfff06730);
             flame(canvas, 85, 93, 16, height * 0.72f, phase + 1, 0xffffae55);
             flame(canvas, 85, 93, 8, height * 0.42f, phase + 2, 0xffffe2a1);
-        }
 
-        if (igniter) {
             float x = 146 - 28 * Math.min(1, elapsedMs / 220f);
             paint.setColor(0xffd39767);
             paint.setStrokeWidth(4);
